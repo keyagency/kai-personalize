@@ -93,6 +93,14 @@ class VisitorSession extends Model
         );
 
         if (! $session->wasRecentlyCreated) {
+            // A merge can move the session to another visitor while this row
+            // still points at the old one. Keep them in step, otherwise the
+            // session anchors the middleware to a visitor that was just
+            // merged away.
+            if ($session->visitor_id !== $visitorId) {
+                $session->visitor_id = $visitorId;
+            }
+
             $session->increment('page_views');
             $session->touch();
         }

@@ -25,8 +25,9 @@ class Segment extends Model
 
     public function visitors(): BelongsToMany
     {
+        // No withTimestamps(): the pivot has assigned_at but no created_at /
+        // updated_at, so attach() would send columns that do not exist.
         return $this->belongsToMany(Visitor::class, 'kai_personalize_segment_visitor')
-            ->withTimestamps()
             ->withPivot('assigned_at');
     }
 
@@ -132,25 +133,46 @@ class Segment extends Model
             return 0;
         }
 
-        $assigned = 0;
-        $visitors = Visitor::with(['attributes', 'sessions'])->get();
+        $keys = ['country', 'city', 'device_type', 'browser'];
+        $matched = [];
 
-        foreach ($visitors as $visitor) {
-            // Build visitor data array for evaluation
-            $visitorData = [
-                'country' => $visitor->getVisitorAttribute('country'),
-                'city' => $visitor->getVisitorAttribute('city'),
-                'device_type' => $visitor->getVisitorAttribute('device_type'),
-                'browser' => $visitor->getVisitorAttribute('browser'),
-                'visit_count' => $visitor->visit_count,
-            ];
+        Visitor::query()
+            ->with(['attributes' => function ($query) use ($keys) {
+                $query->whereIn('attribute_key', $keys)
+                    ->where(function ($q) {
+                        $q->whereNull('expires_at')->orWhere('expires_at', '>', now());
+                    })
+                    // Ascending, so keyBy() below keeps the last one — the same
+                    // row getVisitorAttribute()'s latest()->first() would pick.
+                    ->orderBy('created_at');
+            }])
+            ->chunkById(500, function ($visitors) use (&$matched) {
+                foreach ($visitors as $visitor) {
+                    // getRelation(), not ->attributes: that property name
+                    // collides with Eloquent's own $attributes array.
+                    $attributes = $visitor->getRelation('attributes')->keyBy('attribute_key');
 
-            if ($this->evaluate($visitorData)) {
-                $this->assignVisitor($visitor);
-                $assigned++;
-            }
-        }
+                    $matches = $this->evaluate([
+                        'country' => $attributes['country']->attribute_value ?? null,
+                        'city' => $attributes['city']->attribute_value ?? null,
+                        'device_type' => $attributes['device_type']->attribute_value ?? null,
+                        'browser' => $attributes['browser']->attribute_value ?? null,
+                        'visit_count' => $visitor->visit_count,
+                    ]);
 
-        return $assigned;
+                    if ($matches) {
+                        $matched[] = $visitor->id;
+                    }
+                }
+            });
+
+        // One select plus one insert, instead of three queries per match.
+        $this->visitors()->syncWithoutDetaching(
+            collect($matched)->mapWithKeys(fn ($id) => [$id => ['assigned_at' => now()]])->all()
+        );
+
+        $this->refreshVisitorCount();
+
+        return count($matched);
     }
 }

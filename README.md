@@ -440,10 +440,9 @@ The blacklist feature allows you to block specific bots and monitoring tools fro
 2. When a request arrives, the blacklist service checks:
    - Bot names (e.g., "semrush", "ahrefsbot")
    - User agent patterns (e.g., "scrapy", "curl")
-3. Essential SEO bots are **always whitelisted** (Googlebot, Bingbot, etc.)
-4. If `KAI_SKIP_KNOWN_BOTS` is on, any remaining user agent the parser recognises as a bot is skipped too, so you do not have to maintain a pattern for every crawler
-5. Blocked requests skip tracking but still access the site normally
-6. Requests matching a blacklist entry are logged with hit counts for analysis
+3. If `KAI_SKIP_KNOWN_BOTS` is on, any user agent the parser recognises as a bot is skipped too, so you do not have to maintain a pattern for every crawler — **including the search and social crawlers**
+4. Blocked requests skip tracking but still access the site normally
+5. Requests matching a blacklist entry are logged with hit counts for analysis
 
 The blacklist check runs **before** the entry lookup, so bot traffic never pays for resolving a Statamic entry. Patterns are cached (10 minutes by default) and the cache is invalidated automatically when you add, edit or delete an entry.
 
@@ -464,7 +463,7 @@ KAI_BLACKLIST_LOGGING=true
 KAI_BLACKLIST_LOG_RETENTION=30
 
 # Also skip user agents the parser recognises as a bot, without needing
-# a pattern for each one. The SEO whitelist still takes precedence. (default: true)
+# a pattern for each one. Applies to search and social crawlers too. (default: true)
 KAI_SKIP_KNOWN_BOTS=true
 
 # Seconds to cache active patterns (default: 600)
@@ -489,21 +488,22 @@ The addon comes pre-seeded with common bots and tools:
 
 > **Note:** All pre-seeded entries are **inactive by default**. Enable them individually via the Control Panel.
 
-### Whitelist (Always Allowed)
+### Search and social crawlers
 
-These bots are **never blocked**, regardless of blacklist settings:
+Googlebot, Bingbot, Slurp, DuckDuckBot, BaiduSpider, YandexBot,
+FacebookExternalHit, TwitterBot and LinkedInBot **get the page exactly like any
+other visitor, and do not get a visitor row.**
 
-| Bot | Purpose |
-|-----|---------|
-| Googlebot | Google Search |
-| Bingbot | Bing Search |
-| Slurp | Yahoo Search |
-| DuckDuckBot | DuckDuckGo Search |
-| BaiduSpider | Baidu Search |
-| YandexBot | Yandex Search |
-| FacebookExternalHit | Facebook link previews |
-| TwitterBot | Twitter link previews |
-| LinkedInBot | LinkedIn link previews |
+> **Changed in 1.3.0.** These nine used to sit on a whitelist that returned early
+> from the blacklist check, which skipped both the patterns and
+> `KAI_SKIP_KNOWN_BOTS` — so they were the only bots that *were* tracked. The
+> whitelist was meant to prevent cloaking, but this addon never blocks a request:
+> the check only decides whether to record a visitor. Since a crawler runs no
+> JavaScript it never gets past the `temp_` placeholder, so every request left a
+> dead row behind. On one production install **2.921 of 3.538 visitors (83%) were
+> Facebook's link-preview crawler.**
+>
+> Set `KAI_SKIP_KNOWN_BOTS=false` if you want recognised bots in your statistics.
 
 ### Management via Control Panel
 
@@ -936,19 +936,39 @@ When using Cloudflare (or any reverse proxy/load balancer), you must configure t
 
 ### Trusting Cloudflare Proxies
 
-Add the following to your `.env` file:
+> **Earlier versions of this README told you to set `TRUSTED_PROXIES` in `.env`.
+> That does nothing on Laravel 11 and 12** — no middleware reads that variable
+> any more. Trusted proxies are configured in `bootstrap/app.php`.
 
-```env
-# Trust all proxies (including Cloudflare)
-TRUSTED_PROXIES=*
+Add this to `bootstrap/app.php`, with Cloudflare's ranges in
+`config/trusted-proxies.php`:
+
+```php
+use Illuminate\Http\Request;
+
+->withMiddleware(function (Middleware $middleware) {
+    $middleware->trustProxies(
+        // Read the file directly: this closure runs before the config service
+        // is bound, so config() is not available here yet.
+        at: (require __DIR__.'/../config/trusted-proxies.php')['cloudflare'],
+        headers: Request::HEADER_X_FORWARDED_FOR
+            | Request::HEADER_X_FORWARDED_HOST
+            | Request::HEADER_X_FORWARDED_PORT
+            | Request::HEADER_X_FORWARDED_PROTO,
+    );
+})
 ```
 
-Alternatively, you can specify Cloudflare's IP ranges explicitly:
+**Use an explicit list, not `'*'`.** Symfony honours the `X-Forwarded-*` headers
+only when `REMOTE_ADDR` is in the list, which is what keeps this safe on an
+installation where some hosts sit behind Cloudflare and others are served
+directly. With `'*'` any visitor on a directly served host can send an
+`X-Forwarded-For` of their choosing and get fabricated geolocation plus a fresh
+rate-limit bucket per request.
 
-```env
-# Cloudflare IPv4 ranges
-TRUSTED_PROXIES=173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22
-```
+The current ranges are published at <https://www.cloudflare.com/ips-v4> and
+`/ips-v6`. They change rarely; re-check them when geolocation starts looking
+wrong.
 
 ### Why This Is Needed
 
@@ -961,7 +981,7 @@ Without trusting proxies, Laravel/Statamic will see Cloudflare's IP addresses in
 
 ### Verifying IP Detection
 
-After setting `TRUSTED_PROXIES`, verify that visitor IPs are correctly detected:
+After configuring trusted proxies, verify that visitor IPs are correctly detected:
 
 ```bash
 # Check your current IP
@@ -1033,6 +1053,13 @@ php artisan kai:maxmind:test --info               # Show database info only
 # Clean up old visitor data
 php artisan kai:cleanup --days=30
 
+# Remove provisional visitors that never became a real identity: crawler hits
+# and the emptied leftovers of a merge. Reports by default, deletes with --apply.
+php please kai:cleanup-fingerprints                  # report only
+php please kai:cleanup-fingerprints --apply          # actually delete
+php please kai:cleanup-fingerprints --unidentified   # also non-bot temp_ rows
+php please kai:cleanup-fingerprints --min-age=30     # widen the safety window
+
 # Test an API connection
 php artisan kai:test-api my-connection
 
@@ -1049,11 +1076,43 @@ php artisan kai:test-activecampaign --email=user@example.com  # Test email looku
 php artisan kai:test-activecampaign --test-cookie # Test cookie retrieval
 ```
 
+## Visitor Identity
+
+A visitor row is keyed on `fingerprint_hash`, and that column holds one of three
+forms. Which one you see tells you how much the identity is worth:
+
+| Form | Example | Meaning |
+|---|---|---|
+| `v2_` + 32 hex | `v2_e8eaefd6…` | A random identifier the browser stores. Stable and collision-free. |
+| `fp2_` + 8 hex | `fp2_cf4fe6e0` | A fingerprint computed from device properties. Fallback only. |
+| `temp_` + session id | `temp_4h3Dwg…` | A server-side placeholder; no client has reported in yet. |
+
+**The stored identifier is the primary key of a visitor's identity.** The tracker
+generates it once, keeps it in `localStorage` under `kai_visitor`, and sends it as
+`visitor_key` with every batch. The server prefers it over the fingerprint.
+
+**The computed fingerprint is a fallback, not an identity.** It is derived from
+canvas, WebGL, screen size, colour depth, timezone, language and platform — and
+those collide. Safari on iOS withholds canvas and the WebGL debug extension, so
+every visitor on that platform with the same screen and locale lands on one value.
+On a production install 50 fingerprints covered 55% of all sessions, one of them
+spanning 58 different user agents. Treat a `fp2_` visitor as "probably several
+people" and a `v2_` visitor as one.
+
+A visitor falls back to `fp2_` when storage is unavailable — a private window,
+blocked storage, or consent that was refused (the identifier is only stored with
+consent; see *Privacy & GDPR*).
+
+**`temp_` rows are not visitors.** They are placeholders waiting for the tracker
+to report in, and a client that never runs JavaScript — a crawler, a browser with
+scripting off — leaves one behind per request. `kai:cleanup-fingerprints` removes
+the ones that never became anything.
+
 ## Database Structure
 
 The addon uses the following tables (all prefixed with `kai_personalize_`):
 
-- **visitors** - Unique visitors identified by fingerprint
+- **visitors** - Unique visitors, keyed on `fingerprint_hash` (see *Visitor Identity*)
 - **visitor_sessions** - Individual browsing sessions
 - **visitor_attributes** - Custom visitor attributes
 - **page_views** - Page view tracking with entry metadata
@@ -1074,9 +1133,41 @@ The addon includes several privacy features:
 - **Do Not Track**: Respect DNT browser headers
 - **Data Anonymization**: Automatically anonymize data after specified period
 - **GDPR Mode**: Additional privacy controls for EU compliance
-- **Cookie Consent**: Optional cookie consent requirement
+- **Cookie Consent**: Detects the consent tool on the page (see below)
 - **Data Retention**: Configurable retention periods for all data types
 - **Right to be Forgotten**: Delete visitor data via CP or API
+
+### Cookie consent
+
+The tracker asks, in this order:
+
+1. `window.KaiConsentCallback` — define this and it decides, full stop. Use it for
+   a consent tool the addon does not know.
+2. **Cookiebot**, through `Cookiebot.consent.statistics`. It also listens for
+   `CookiebotOnAccept` and `CookiebotOnDecline`, so consent given *after* page load
+   starts tracking without a reload, and withdrawing it clears the queue and the
+   stored identifier.
+3. The consent cookies of a few other tools (`cookie_consent`,
+   `cookieconsent_status`, `cc_cookie`, `catConsent`), where an explicit
+   `false`/`deny` counts as a refusal.
+4. Nothing found: tracking continues, unless `KAI_COOKIE_CONSENT_REQUIRED=true`.
+
+**A site without a consent tool is unaffected** — step 2 only runs when Cookiebot
+is actually present. A tool that *is* present and says no is always honoured,
+whatever `KAI_COOKIE_CONSENT_REQUIRED` is set to; that setting only decides what
+happens when nobody answers.
+
+```env
+# Require an explicit yes before tracking anything. Default: false.
+KAI_COOKIE_CONSENT_REQUIRED=true
+```
+
+The setting drives both sides: the tracker in the browser and `TrackVisitor` on
+the server, which otherwise creates a visitor row before the banner is answered.
+
+> The `v2_` identifier is only written to `localStorage` once consent is given.
+> Without it a visitor falls back to the computed fingerprint, which is weaker —
+> see *Visitor Identity*.
 
 ## Tracking Security
 
@@ -1136,7 +1227,7 @@ All Control Panel text, error messages, and documentation are available in both 
 Access the Control Panel interface at `/cp/kai-personalize`:
 
 ### ✅ Fully Implemented:
-- **Dashboard**: Overview of visitors, sessions, top pages, and top engaged visitors
+- **Dashboard**: Overview of visitors, sessions, top pages, and top engaged visitors, scoped by a period toggle (today / last 7 days / last 30 days / all time, defaulting to today)
 - **Analytics**: Page-level analytics with views, unique visitors, scroll depth, and reading time
 - **Rules**: Create and manage personalization rules with condition builder
 - **Visitors**: Browse visitor profiles with engagement scores, page history, behavioral summary, sessions, and attributes
@@ -1150,10 +1241,23 @@ The addon now includes comprehensive analytics and engagement tracking:
 
 #### Engagement Score (0-100)
 Each visitor receives an engagement score based on:
-- **Visit Frequency** (0-30 points): `visit_count × 3`, max 30
+- **Visit Frequency** (0-30 points): `sessions × 3`, max 30
 - **Page Views** (0-25 points): `page_views × 2`, max 25
 - **Reading Time** (0-25 points): For every 10 seconds of reading time, 1 point, max 25
 - **Scroll Depth** (0-20 points): Max scroll depth / 5, max 20
+
+All four components are measured **within the selected period**, so the score answers
+"how engaged is this visitor right now", not "how engaged have they ever been".
+
+Visit frequency counts session rows rather than the `visit_count` column. That column
+is an all-time total and cannot be scoped to a window, so mixing the two would make
+the same data score differently depending on the period selected — "all time" could
+even rank lower than "last 30 days".
+
+> `visit_count` itself counts **visits**, not page views: it is incremented once per
+> session. Before 1.3.0 it was raised inside the per-page-view path, which only looked
+> right because a stale session key made every page view a new visitor row. Values
+> recorded before 1.3.0 are not comparable with newer ones.
 
 Color-coded badges:
 - 🟢 Green (70-100): Highly engaged

@@ -49,9 +49,19 @@ class KaiTrack extends Tags
         return $this->renderTrackingScript($visitorId, $sessionId, $endpoint, $features, $respectDnt);
     }
 
+    /**
+     * The placeholder the tracker starts with when the middleware did not run —
+     * a skipped path, tracking disabled, a request that is not a collection entry.
+     *
+     * Matches what TrackVisitor writes, deliberately. The previous version hashed
+     * ip + user agent + time(), so it changed every second and the endpoint made
+     * a throwaway visitor per page view. Twenty of those sit in production with
+     * zero sessions, page views and events: emptied by a merge that then refused
+     * to delete them, because the guard only recognised temp_.
+     */
     protected function generateTempFingerprint(): string
     {
-        return hash('sha256', request()->ip().request()->userAgent().time());
+        return 'temp_'.Session::getId();
     }
 
     protected function renderTrackingScript(string $visitorId, string $sessionId, string $endpoint, array $features, bool $respectDnt): string
@@ -76,6 +86,7 @@ class KaiTrack extends Tags
         endpoint: '{$endpoint}',
         features: {$featuresJson},
         respectDnt: {$this->boolToString($respectDnt)},
+        requireConsent: {$this->boolToString(config('kai-personalize.privacy.cookie_consent_required', false))},
         queueSettings: {$queueSettingsJson},
     };
 </script>

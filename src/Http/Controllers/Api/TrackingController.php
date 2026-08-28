@@ -5,12 +5,14 @@ namespace KeyAgency\KaiPersonalize\Http\Controllers\Api;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Validator;
 use KeyAgency\KaiPersonalize\Models\Event;
 use KeyAgency\KaiPersonalize\Models\PageView;
 use KeyAgency\KaiPersonalize\Models\Visitor;
 use KeyAgency\KaiPersonalize\Models\VisitorAttribute;
 use KeyAgency\KaiPersonalize\Models\VisitorSession;
+use KeyAgency\KaiPersonalize\Services\FingerprintService;
 
 class TrackingController
 {
@@ -48,6 +50,7 @@ class TrackingController
             'events.*.type' => 'required|string|max:50|regex:/^[a-z0-9_]+$/i',
             'events.*.data' => 'required|array',
             'fingerprint' => 'nullable|string|max:255',
+            'visitor_key' => ['nullable', 'string', 'regex:/^v2_[0-9a-f]{32}$/'],
         ]);
 
         if ($validator->fails()) {
@@ -74,7 +77,7 @@ class TrackingController
 
         if (! $visitor) {
             // Create a new visitor if not found
-            $visitor = Visitor::createOrUpdate($visitorId, $sessionId);
+            $visitor = Visitor::resolve($visitorId, $sessionId);
         }
 
         // Find or create session
@@ -114,9 +117,14 @@ class TrackingController
             }
         }
 
-        // Update fingerprint if provided by client-side fingerprinting
-        if ($request->has('fingerprint') && $request->input('fingerprint') !== $visitorId) {
-            $newFingerprint = $request->input('fingerprint');
+        // Order matters. visitor_key is a random identifier the browser stores
+        // and hands back; the fingerprint is derived from the device and
+        // collides across people — on production 50 fingerprints covered 55% of
+        // all sessions, one of them spanning 58 different user agents. Whenever
+        // both arrive, the stored one wins.
+        $newFingerprint = $request->input('visitor_key') ?: $request->input('fingerprint');
+
+        if ($newFingerprint && $newFingerprint !== $visitorId) {
 
             // Check if this fingerprint already exists (visitor merge scenario)
             $existingVisitor = Visitor::where('fingerprint_hash', $newFingerprint)->first();
@@ -159,7 +167,11 @@ class TrackingController
                 //
                 // Only a temp_ record is removed: merging two real fingerprints must
                 // never delete either of them.
-                if (str_starts_with((string) $mergedFrom->fingerprint_hash, 'temp_')) {
+                // Also covers the bare sha256 that KaiTrack used to generate:
+                // after a merge that row is just as empty as a temp_ one, but
+                // it stayed behind because the guard only knew temp_. Twenty
+                // of them sit in production with all three counters at zero.
+                if (app(FingerprintService::class)->isProvisional((string) $mergedFrom->fingerprint_hash)) {
                     $mergedFrom->delete();
                 }
             } else {
@@ -179,6 +191,16 @@ class TrackingController
                 }
             }
         }
+
+        // Point the session at whatever the visitor is called now. Without this
+        // the middleware keeps looking up the old temp_ value on the next page
+        // view, misses, and creates a fresh row for the endpoint to merge away
+        // again. The route runs in the web group, so StartSession is active and
+        // this is written back to the cookie — sendBeacon sends it along.
+        Session::put(
+            config('kai-personalize.session.visitor_id_key', 'kai_visitor_id'),
+            $visitor->fingerprint_hash
+        );
 
         return response()->json([
             'status' => 'success',

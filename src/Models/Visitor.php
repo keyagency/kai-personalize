@@ -53,8 +53,9 @@ class Visitor extends Model
 
     public function segments(): BelongsToMany
     {
+        // No withTimestamps(): the pivot has assigned_at but no created_at /
+        // updated_at, so attach() would send columns that do not exist.
         return $this->belongsToMany(Segment::class, 'kai_personalize_segment_visitor')
-            ->withTimestamps()
             ->withPivot('assigned_at');
     }
 
@@ -72,9 +73,12 @@ class Visitor extends Model
     }
 
     /**
-     * Create or update visitor
+     * Find the visitor for a fingerprint, creating it on first sight.
+     *
+     * Deliberately does not touch visit_count: this runs on every page view.
+     * Use registerVisit() when a new session starts.
      */
-    public static function createOrUpdate(string $fingerprint, ?string $sessionId = null): self
+    public static function resolve(string $fingerprint, ?string $sessionId = null): self
     {
         $visitor = static::firstOrCreate(
             ['fingerprint_hash' => $fingerprint],
@@ -87,13 +91,27 @@ class Visitor extends Model
         );
 
         if (! $visitor->wasRecentlyCreated) {
-            $visitor->update([
-                'last_visit_at' => now(),
-                'visit_count' => $visitor->visit_count + 1,
-            ]);
+            $visitor->update(['last_visit_at' => now()]);
         }
 
         return $visitor;
+    }
+
+    /**
+     * Record a new visit. Called once per session, never per page view.
+     *
+     * This used to sit inside createOrUpdate(), which ran on every page view.
+     * It went unnoticed because the session key was stale after a rename, so
+     * every page view created a fresh row that was merged away again — the
+     * counter never moved off 1. Fixing that lookup without splitting this out
+     * would have made the column count page views instead of visits.
+     */
+    public function registerVisit(): void
+    {
+        $this->update([
+            'last_visit_at' => now(),
+            'visit_count' => $this->visit_count + 1,
+        ]);
     }
 
     /**
@@ -152,39 +170,77 @@ class Visitor extends Model
     }
 
     /**
-     * Calculate engagement score for this visitor
-     * Returns a score from 0-100 based on:
-     * - Visit frequency (0-30 points)
-     * - Page views (0-25 points)
-     * - Reading time (0-25 points)
-     * - Scroll depth (0-20 points)
+     * Engagement metrics supplied up front by withEngagementMetrics().
+     *
+     * @var array{0: int, 1: int, 2: float|int|string, 3: float|int|string}|null
+     */
+    protected $preloadedEngagementMetrics = null;
+
+    /**
+     * Hand engagementScore() its four ingredients so it does not have to query
+     * for them. Opt-in per instance; nothing breaks when it is not called.
+     */
+    public function withEngagementMetrics(int $pageViews, $readingTimeMs, $maxScrollDepth, ?int $visits = null): static
+    {
+        $this->preloadedEngagementMetrics = [
+            $visits ?? $this->sessions()->count(),
+            $pageViews,
+            $readingTimeMs,
+            $maxScrollDepth,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * The engagement formula, and the only place it lives.
+     *
+     * The dashboard aggregates the four values in SQL and calls this directly;
+     * engagementScore() below fetches them per visitor and calls the same thing.
+     *
+     * - Visit frequency (0-30), page views (0-25),
+     *   reading time (0-25), scroll depth (0-20), capped at 100.
+     *
+     * Reading time and scroll depth arrive as numeric strings from SQL and as
+     * ints from PHP, hence the float cast before dividing.
+     */
+    public static function calculateEngagementScore(int $visits, int $pageViews, $readingTimeMs, $maxScrollDepth): int
+    {
+        $score = min($visits * 3, 30)
+            + min($pageViews * 2, 25)
+            + min(intval(((float) $readingTimeMs) / 10000), 25)
+            + min(intval(((float) $maxScrollDepth) / 5), 20);
+
+        return min(intval($score), 100);
+    }
+
+    /**
+     * Engagement score from 0-100.
+     *
+     * Without preloaded metrics this costs three queries. That path stays
+     * intact deliberately: it is the reference implementation the dashboard
+     * is verified against.
      */
     public function engagementScore(): int
     {
-        $score = 0;
+        if ($this->preloadedEngagementMetrics !== null) {
+            return static::calculateEngagementScore(...$this->preloadedEngagementMetrics);
+        }
 
-        // Visit frequency (0-30 points)
-        $score += min($this->visit_count * 3, 30);
-
-        // Page views (0-25 points)
-        $pageViews = $this->pageViews()->count();
-        $score += min($pageViews * 2, 25);
-
-        // Reading time from events (0-25 points)
-        $readingTime = $this->events()
-            ->where('event_type', 'reading_time')
-            ->get()
-            ->sum(fn ($event) => $event->event_data['duration_ms'] ?? 0);
-        $score += min(intval($readingTime / 10000), 25);
-
-        // Scroll depth (0-20 points)
-        $maxScroll = $this->events()
-            ->where('event_type', 'scroll_depth')
-            ->get()
-            ->max(fn ($event) => $event->event_data['max_depth'] ?? 0);
-        $score += min(intval($maxScroll / 5), 20);
-
-        return min(intval($score), 100);
+        return static::calculateEngagementScore(
+            // Sessions, not visit_count: the dashboard counts the same way, and
+            // the two columns disagree for roughly 5% of visitors.
+            $this->sessions()->count(),
+            $this->pageViews()->count(),
+            $this->events()
+                ->where('event_type', 'reading_time')
+                ->get()
+                ->sum(fn ($event) => $event->event_data['duration_ms'] ?? 0),
+            $this->events()
+                ->where('event_type', 'scroll_depth')
+                ->get()
+                ->max(fn ($event) => $event->event_data['max_depth'] ?? 0),
+        );
     }
 
     /**
@@ -192,19 +248,17 @@ class Visitor extends Model
      */
     public function behavioralSummary(): array
     {
-        $scrollEvents = $this->events()
-            ->where('event_type', 'scroll_depth')
-            ->get();
-
-        $readingTimeEvents = $this->events()
-            ->where('event_type', 'reading_time')
-            ->get();
+        // Load once instead of querying four times; costs nothing extra when
+        // the relation is already eager loaded.
+        $events = $this->relationLoaded('events') ? $this->events : $this->events()->get();
 
         return [
-            'max_scroll_depth' => $scrollEvents->max(fn ($event) => $event->event_data['max_depth'] ?? 0) ?? 0,
-            'total_reading_time_ms' => $readingTimeEvents->sum(fn ($event) => $event->event_data['duration_ms'] ?? 0),
-            'total_clicks' => $this->events()->where('event_type', 'click')->count(),
-            'total_events' => $this->events()->count(),
+            'max_scroll_depth' => $events->where('event_type', 'scroll_depth')
+                ->max(fn ($event) => $event->event_data['max_depth'] ?? 0) ?? 0,
+            'total_reading_time_ms' => $events->where('event_type', 'reading_time')
+                ->sum(fn ($event) => $event->event_data['duration_ms'] ?? 0),
+            'total_clicks' => $events->where('event_type', 'click')->count(),
+            'total_events' => $events->count(),
         ];
     }
 }

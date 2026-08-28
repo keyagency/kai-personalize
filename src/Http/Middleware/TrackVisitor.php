@@ -47,7 +47,7 @@ class TrackVisitor
             if (config('kai-personalize.blacklist.enabled', true)) {
                 $blacklistService = app(BlacklistService::class);
 
-                if ($blacklistService->shouldBlock($request)) {
+                if (! $blacklistService->shouldTrack($request)) {
                     return $next($request);
                 }
             }
@@ -65,19 +65,32 @@ class TrackVisitor
             // Get or create session ID
             $sessionId = Session::getId();
 
-            // Try to get fingerprint from session
-            $fingerprintHash = Session::get(config('kai-personalize.session.visitor_id_key', 'kai_visitor_id'));
+            $visitorKey = config('kai-personalize.session.visitor_id_key', 'kai_visitor_id');
+            $fingerprintHash = Session::get($visitorKey);
 
-            // If no fingerprint in session and fingerprint fallback is enabled
-            if (! $fingerprintHash && config('kai-personalize.session.use_fingerprint_fallback', true)) {
-                // The fingerprint will be sent via JavaScript after page load
-                // For now, use session ID as temporary identifier
-                $fingerprintHash = 'temp_'.$sessionId;
+            $visitor = $fingerprintHash
+                ? Visitor::where('fingerprint_hash', $fingerprintHash)->first()
+                : null;
+
+            // The session key can point at a fingerprint that no longer exists:
+            // the tracking endpoint renames a temp_ record to the client-side
+            // identifier without touching the session. Before this, the lookup
+            // missed, a fresh temp_ record was created, and the endpoint merged
+            // and deleted it again on the next batch — 4.230 times in one
+            // production log. The session row survives that rename, so it is
+            // the reliable anchor.
+            if (! $visitor) {
+                $visitor = VisitorSession::where('session_id', $sessionId)->first()?->visitor;
             }
 
-            if ($fingerprintHash) {
-                // Create or update visitor
-                $visitor = Visitor::createOrUpdate($fingerprintHash, $sessionId);
+            if (! $visitor && config('kai-personalize.session.use_fingerprint_fallback', true)) {
+                // No client-side identifier yet; the tracker sends one after
+                // page load and the endpoint renames this row.
+                $visitor = Visitor::resolve('temp_'.$sessionId, $sessionId);
+            }
+
+            if ($visitor) {
+                $wasNewVisitor = $visitor->wasRecentlyCreated;
 
                 // Create or update session
                 $ipAddress = config('kai-personalize.features.ip_tracking', true) ? $request->ip() : null;
@@ -90,8 +103,14 @@ class TrackVisitor
                     $userAgent
                 );
 
-                // Store visitor ID in session for easy access
-                Session::put(config('kai-personalize.session.visitor_id_key', 'kai_visitor_id'), $fingerprintHash);
+                // A visit is a session, not a page view.
+                if ($visitorSession->wasRecentlyCreated && ! $wasNewVisitor) {
+                    $visitor->registerVisit();
+                }
+
+                // The current hash of the row we found, not the value we started
+                // with — that is the actual repair.
+                Session::put($visitorKey, $visitor->fingerprint_hash);
                 Session::put(config('kai-personalize.session.session_id_key', 'kai_session_id'), $visitorSession->id);
 
                 // Page views first: they are the primary signal, and must not be
@@ -129,6 +148,12 @@ class TrackVisitor
             'cp/*',
             'api/*',
             'kai-personalize/*',
+            // Statamic prefixes action routes with config('statamic.routes.action')
+            // ('!'), so the pattern above never matched the tracking endpoint's
+            // real path, '!/kai-personalize/track'. Every event batch therefore
+            // ran the full entry lookup below, including the fallback that walks
+            // every collection. Same miss as the CSRF rule in 1.2.9.
+            trim((string) config('statamic.routes.action', '!'), '/').'/*',
             'livewire/*',
             '_ignition/*',
             'password/*',
@@ -185,9 +210,24 @@ class TrackVisitor
     /**
      * Check if user has given consent for tracking
      */
+    /**
+     * Whether the visitor gave consent, as far as the server can tell.
+     *
+     * Only consulted when privacy.cookie_consent_required is on. Cookiebot is
+     * checked first because it was missing entirely: it writes a 'CookieConsent'
+     * cookie holding a per-category answer, and none of the names below match
+     * it, so on a Cookiebot site this method always returned false.
+     */
     protected function hasConsent(Request $request): bool
     {
-        // Check for common cookie consent cookies
+        $cookiebot = $request->cookie('CookieConsent');
+
+        if ($cookiebot) {
+            // Not JSON: Cookiebot stores a url-encoded, unquoted pseudo-object
+            // like {stamp:'..',necessary:true,statistics:false,...}.
+            return str_contains(urldecode($cookiebot), 'statistics:true');
+        }
+
         return $request->cookie('cookie_consent') === 'accepted'
             || $request->cookie('gdpr_consent') === 'true'
             || Session::get('kai_consent') === true;

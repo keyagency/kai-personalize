@@ -13,7 +13,7 @@ use Statamic\Providers\AddonServiceProvider;
 
 class ServiceProvider extends AddonServiceProvider
 {
-    const VERSION = '1.2.12';
+    const VERSION = '1.3.0';
 
     protected $tags = [
         Kai::class,
@@ -28,6 +28,7 @@ class ServiceProvider extends AddonServiceProvider
         Commands\TestMaxMind::class,
         Commands\TestActiveCampaign::class,
         Commands\SeedBlacklist::class,
+        Commands\CleanupFingerprints::class,
     ];
 
     protected $stylesheets = [

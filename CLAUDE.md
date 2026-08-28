@@ -68,6 +68,12 @@ composer format
 # Test API connections
 php artisan kai:test-api connection-name
 
+# Remove provisional visitors that never became an identity (bots, merge leftovers).
+# Reports by default; --apply deletes. Every visitor foreign key cascades, so one
+# wrong WHERE takes sessions, page views, events and attributes with it.
+php please kai:cleanup-fingerprints
+php please kai:cleanup-fingerprints --apply
+
 # Clean up visitor data
 php artisan kai:cleanup --days=30
 
@@ -107,7 +113,11 @@ php artisan kai:test-activecampaign --email=test@example.com
 
 **Models** (`src/Models/`)
 All tables prefixed with `kai_personalize_`:
-- `Visitor` - Identified by fingerprint_hash, tracks visit counts and sessions
+- `Visitor` - Keyed on `fingerprint_hash`, which holds one of three forms: `v2_` (a
+  random identifier the browser stores — the real identity), `fp2_` (a computed
+  fingerprint, fallback only, collides across devices) or `temp_` (a server-side
+  placeholder). `visit_count` is raised once per session by `registerVisit()`;
+  `resolve()` runs per page view and deliberately leaves it alone.
 - `VisitorSession` - Individual browsing sessions with IP/user agent
 - `VisitorAttribute` - Key-value store for custom visitor data (supports expiration)
 - `Segment` - Visitor segments with criteria-based assignment (many-to-many with visitors)
@@ -127,7 +137,11 @@ All tags use `kai` as the handle prefix:
 - `KaiSegment` - Segment-based conditions
 
 **Services** (`src/Services/`)
-- `FingerprintService` - Server-side fingerprint generation
+- `FingerprintService` - The single authority on the *shape* of a fingerprint_hash:
+  `isProvisional()`, `isLegacyJsHash()`, `canonicalize()`. It no longer generates
+  anything — hashing happens client-side. Four places used to reason about the
+  column with their own `str_starts_with()` and drifted apart, which is how the
+  merge guard came to miss the sha256 form.
 - `ActiveCampaignService` - ActiveCampaign email campaign integration
   - Reads tracking cookies to identify email campaign visitors
   - Fetches contact data (tags, lists, custom fields)
@@ -141,8 +155,11 @@ CP controllers for: Dashboard, Rules, Visitors, Segments, ApiConnections, Settin
 
 **Middleware** (`src/Http/Middleware/`)
 - `TrackVisitor` - Automatic visitor tracking on web requests
-  - Respects DNT headers and cookie consent
-  - Skips CP, API, auth, and AJAX routes
+  - Respects DNT headers and cookie consent (Cookiebot is detected explicitly)
+  - Skips CP, API, auth, and AJAX routes, plus Statamic's action prefix (`!/*`) —
+    without that last one every tracking POST ran a full entry lookup
+  - Resolves the visitor through the session row, not just the session key: the
+    key goes stale when the tracking endpoint renames a `temp_` record
   - Collects UTM parameters, referrer, language
 
 ### Configuration

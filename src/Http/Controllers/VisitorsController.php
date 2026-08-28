@@ -45,14 +45,26 @@ class VisitorsController extends CpController
 
     public function show($id)
     {
-        $visitor = Visitor::with(['sessions', 'attributes', 'logs', 'pageViews', 'events'])
+        // 'logs' is only counted, never read, so it stays out of the eager load.
+        $visitor = Visitor::with(['sessions', 'attributes', 'pageViews', 'events'])
             ->findOrFail($id);
 
+        // Built first so the engagement score can reuse it instead of running
+        // its own three queries.
+        $behaviorSummary = $visitor->behavioralSummary();
+
         $stats = [
-            'engagement_score' => $visitor->engagementScore(),
-            'total_sessions' => $visitor->sessions()->count(),
-            'total_page_views' => $visitor->pageViews()->count(),
-            'total_attributes' => $visitor->attributes()->count(),
+            'engagement_score' => $visitor
+                ->withEngagementMetrics(
+                    $visitor->pageViews->count(),
+                    $behaviorSummary['total_reading_time_ms'],
+                    $behaviorSummary['max_scroll_depth'],
+                    $visitor->sessions->count(),
+                )
+                ->engagementScore(),
+            'total_sessions' => $visitor->sessions->count(),
+            'total_page_views' => $visitor->pageViews->count(),
+            'total_attributes' => $visitor->getRelation('attributes')->count(),
             'total_rule_matches' => $visitor->logs()->count(),
             'first_visit' => $visitor->first_visit_at,
             'last_visit' => $visitor->last_visit_at,
@@ -75,9 +87,6 @@ class VisitorsController extends CpController
         $pageHistory = $visitor->pageViews()
             ->orderBy('viewed_at', 'desc')
             ->paginate(20);
-
-        // Get behavioral summary
-        $behaviorSummary = $visitor->behavioralSummary();
 
         return view('kai-personalize::visitors.show', [
             'title' => 'Visitor: '.substr($visitor->fingerprint_hash, 0, 16).'...',

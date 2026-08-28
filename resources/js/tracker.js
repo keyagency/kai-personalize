@@ -22,7 +22,7 @@
     };
 
     // Tracker version
-    const TRACKER_VERSION = '1.2.5';
+    const TRACKER_VERSION = '1.3.0';
 
     // ========== Tracker Queue Settings ==========
     // These can be overridden by server-side config via window.KaiConfig.queueSettings
@@ -116,12 +116,27 @@
             return false;
         }
 
-        // Check for cookie consent (common implementations)
+        // The host application always wins.
         if (window.KaiConsentCallback) {
             return window.KaiConsentCallback();
         }
 
-        // Check for common consent cookie names
+        // Cookiebot, which none of the names below match: it writes a
+        // 'CookieConsent' cookie and exposes Cookiebot.consent. Without this
+        // branch the function fell through to 'return true' and the tracker
+        // ran regardless of what the visitor chose in the banner.
+        //
+        // Only consulted when Cookiebot is actually on the page, so a site
+        // without a consent tool keeps behaving as before.
+        if (window.Cookiebot) {
+            return window.Cookiebot.consent
+                ? window.Cookiebot.consent.statistics === true
+                : false;
+        }
+
+        // Other consent tools, by their cookie. An explicit refusal counts;
+        // anything else does not, because these cookies carry no answer we
+        // can read reliably.
         const consentCookies = ['cookie_consent', 'cookieconsent_status', 'cc_cookie', 'catConsent'];
         for (const name of consentCookies) {
             const value = getCookie(name);
@@ -130,12 +145,52 @@
             }
         }
 
-        return true;
+        // No consent tool detected. Tracking stays on unless the site asks for
+        // an explicit yes, so an installation without a CMP is unaffected.
+        return config.requireConsent !== true;
     }
 
     function getCookie(name) {
         const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
         return match ? match[2] : null;
+    }
+
+    // ========== Visitor identity ==========
+
+    const VISITOR_STORAGE_KEY = 'kai_visitor';
+
+    /**
+     * A stored random identifier, not one derived from the device.
+     *
+     * The computed fingerprint puts every visitor with the same screen, locale
+     * and timezone on one value: Safari on iOS withholds canvas and the WebGL
+     * debug extension, so all that is left is a handful of coarse properties.
+     * On production one record collected 58 distinct user agents that way, and
+     * 50 fingerprints covered 55% of all sessions. A random id cannot collide.
+     *
+     * Behind consent, because storing an identifier needs a yes. Without it the
+     * visitor falls back to the fingerprint, which is weaker but unchanged from
+     * how it worked before.
+     */
+    function getStableVisitorId() {
+        if (!hasConsent()) return null;
+
+        try {
+            const existing = localStorage.getItem(VISITOR_STORAGE_KEY);
+            if (existing && /^v2_[0-9a-f]{32}$/.test(existing)) {
+                return existing;
+            }
+
+            const bytes = new Uint8Array(16);
+            crypto.getRandomValues(bytes);
+            const id = 'v2_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+
+            localStorage.setItem(VISITOR_STORAGE_KEY, id);
+            return id;
+        } catch (e) {
+            // Private window, storage disabled or quota exceeded.
+            return null;
+        }
     }
 
     // Send events via sendBeacon or fetch
@@ -156,6 +211,13 @@
             tracker_version: TRACKER_VERSION,
             events: events,
         };
+
+        // Both are sent: the server prefers visitor_key and falls back to the
+        // fingerprint when storage was unavailable.
+        const stableId = getStableVisitorId();
+        if (stableId) {
+            payload.visitor_key = stableId;
+        }
 
         // Add fingerprint if generated
         if (window.KaiFingerprint) {
@@ -497,13 +559,18 @@
             getCanvasHash(),
             getWebGLHash(),
         ]).then(([canvas, webgl]) => {
+            // Absent components keep their slot. Dropping them shifted every
+            // later value one position, so a browser without canvas produced
+            // the same string as a different browser with one - part of why 50
+            // fingerprints covered 55% of all sessions.
             const components = [];
 
-            if (canvas) components.push(canvas);
-            if (webgl) components.push(webgl);
+            components.push(canvas || 'no-canvas');
+            components.push(webgl || 'no-webgl');
 
             // Add screen properties
             components.push(window.screen.width + 'x' + window.screen.height);
+OLD_MARKER
             components.push(window.screen.colorDepth);
             components.push(new Date().getTimezoneOffset());
             components.push(navigator.language);
@@ -565,6 +632,12 @@
     }
 
     // Simple hash function for fingerprint
+    //
+    // >>> 0 makes the result unsigned and padStart gives it a fixed width.
+    // toString(16) on a signed int produced a minus sign for roughly half the
+    // values ('-30b01920') and a length anywhere from 1 to 8, which is why the
+    // column held several spellings of the same kind of value. Migration 000018
+    // converted the existing rows to this form; the conversion is lossless.
     function simpleHash(str) {
         let hash = 0;
         for (let i = 0; i < str.length; i++) {
@@ -572,7 +645,7 @@
             hash = ((hash << 5) - hash) + char;
             hash = hash & hash;
         }
-        return hash.toString(16);
+        return 'fp2_' + (hash >>> 0).toString(16).padStart(8, '0');
     }
 
     // ========== Page View Tracking ==========
@@ -587,6 +660,24 @@
     }
 
     // ========== Initialization ==========
+
+    /**
+     * Stop and forget. Called when consent is withdrawn: anything still queued
+     * was collected under a permission that no longer holds, so it is dropped
+     * rather than sent.
+     */
+    function stopTracking() {
+        isInitialized = false;
+        eventQueue.length = 0;
+
+        try {
+            localStorage.removeItem(queueSettings.storageKey);
+            localStorage.removeItem(VISITOR_STORAGE_KEY);
+        } catch (e) {
+            // Storage unavailable; nothing to clear.
+        }
+    }
+
     function init() {
         if (isInitialized || !hasConsent()) {
             return;
@@ -654,6 +745,13 @@
     } else {
         init();
     }
+
+    // Consent usually arrives after page load: the visitor still has to click.
+    // Without these listeners the first hasConsent() is final and the whole
+    // visit is lost for anyone who does not dismiss the banner within that
+    // one tick. init() guards on isInitialized, so calling it again is safe.
+    window.addEventListener('CookiebotOnAccept', init);
+    window.addEventListener('CookiebotOnDecline', stopTracking);
 
     // Expose API for manual control
     window.KaiTracker = {

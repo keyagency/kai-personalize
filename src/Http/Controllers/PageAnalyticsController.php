@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use KeyAgency\KaiPersonalize\Edition;
 use KeyAgency\KaiPersonalize\Models\Event;
 use KeyAgency\KaiPersonalize\Models\PageView;
+use KeyAgency\KaiPersonalize\Support\JsonAggregate;
 use Illuminate\Http\Request;
 use Statamic\Http\Controllers\CP\CpController;
 
@@ -107,12 +108,10 @@ class PageAnalyticsController extends CpController
 
     protected function getPageStats(string $urlPath): array
     {
-        return [
+        return array_merge([
             'total_views' => PageView::where('url_path', $urlPath)->count(),
             'unique_visitors' => PageView::where('url_path', $urlPath)->distinct('visitor_id')->count('visitor_id'),
-            'avg_scroll_depth' => $this->getAvgScrollDepth($urlPath),
-            'avg_reading_time_ms' => $this->getAvgReadingTime($urlPath),
-        ];
+        ], $this->getPageBehaviour($urlPath));
     }
 
     protected function getPageAnalytics()
@@ -142,19 +141,35 @@ class PageAnalyticsController extends CpController
         return $paginator;
     }
 
-    protected function getAvgScrollDepth(string $urlPath): float
+    /**
+     * Average scroll depth and reading time for one page, in a single query.
+     *
+     * Was two queries that hydrated every matching Event just to average them
+     * in PHP.
+     */
+    protected function getPageBehaviour(string $urlPath): array
     {
-        return Event::where('event_type', 'scroll_depth')
-            ->where('event_data->url', $urlPath)
-            ->get()
-            ->avg(fn ($event) => $event->event_data['max_depth'] ?? 0) ?? 0;
-    }
+        $connection = (new Event)->getConnection();
 
-    protected function getAvgReadingTime(string $urlPath): int
-    {
-        return (int) Event::where('event_type', 'reading_time')
+        $depth = JsonAggregate::number($connection, 'event_data', 'max_depth');
+        $duration = JsonAggregate::number($connection, 'event_data', 'duration_ms');
+
+        // COALESCE, rather than letting SQL skip NULLs: PHP's avg(fn => $x ?? 0)
+        // counted rows without the key as 0 in both numerator and denominator.
+        // Without it the denominator shrinks and the average comes out higher.
+        $row = Event::query()
+            ->whereIn('event_type', ['scroll_depth', 'reading_time'])
             ->where('event_data->url', $urlPath)
-            ->get()
-            ->avg(fn ($event) => $event->event_data['duration_ms'] ?? 0);
+            ->selectRaw("
+                AVG(CASE WHEN event_type = 'scroll_depth' THEN COALESCE({$depth}, 0) END) as avg_scroll_depth,
+                AVG(CASE WHEN event_type = 'reading_time' THEN COALESCE({$duration}, 0) END) as avg_reading_time_ms
+            ")
+            ->toBase()
+            ->first();
+
+        return [
+            'avg_scroll_depth' => (float) ($row->avg_scroll_depth ?? 0),
+            'avg_reading_time_ms' => (int) ($row->avg_reading_time_ms ?? 0),
+        ];
     }
 }

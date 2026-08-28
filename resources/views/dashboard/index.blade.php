@@ -6,6 +6,15 @@
 <div class="kai-personalize">
     <div class="flex items-center justify-between mb-3">
         <h1 class="flex-1">{{ __('kai-personalize::messages.dashboard.title') }}</h1>
+        <div class="flex gap-1" id="period-toggle" role="group"
+             aria-label="{{ __('kai-personalize::messages.dashboard.period.label') }}">
+            @foreach (['today', 'week', 'month', 'all'] as $p)
+                <button type="button" class="btn btn-sm{{ $p === 'today' ? ' btn-primary' : '' }}"
+                        data-period="{{ $p }}" aria-pressed="{{ $p === 'today' ? 'true' : 'false' }}">
+                    {{ __('kai-personalize::messages.dashboard.period.'.$p) }}
+                </button>
+            @endforeach
+        </div>
     </div>
 
     <div id="dashboard-loading" class="text-center p-8">
@@ -14,50 +23,61 @@
     </div>
 
     <div id="dashboard-content" style="display: none;">
-        {{-- Statistics Overview --}}
+        {{-- Within the selected period. The label follows the toggle, so the
+             number and its heading can never disagree. --}}
         <div class="grid grid-cols-4 gap-4 mb-6">
-            {{-- Visitors Stats --}}
             <div class="card p-4">
-                <div class="text-xs text-gray-600 uppercase mb-1">Total Visitors</div>
-                <div class="text-3xl font-bold" id="stat-total-visitors">-</div>
+                <div class="text-xs text-gray-600 uppercase mb-1">
+                    {{ __('kai-personalize::messages.dashboard.visitors_in_period') }}
+                    <span data-period-label></span>
+                </div>
+                <div class="text-3xl font-bold" id="stat-visitors-period">-</div>
                 <div class="text-xs text-gray-600 mt-2">
-                    <span class="text-green-600">+<span id="stat-new-today">-</span></span> today
+                    <span id="stat-total-visitors">-</span> {{ __('kai-personalize::messages.dashboard.total') }}
                 </div>
             </div>
 
             <div class="card p-4">
-                <div class="text-xs text-gray-600 uppercase mb-1">New This Week</div>
-                <div class="text-3xl font-bold" id="stat-new-week">-</div>
+                <div class="text-xs text-gray-600 uppercase mb-1">
+                    {{ __('kai-personalize::messages.dashboard.new_visitors') }}
+                    <span data-period-label></span>
+                </div>
+                <div class="text-3xl font-bold text-green-600" id="stat-new-period">-</div>
                 <div class="text-xs text-gray-600 mt-2">
-                    <span class="text-blue-600" id="stat-new-month">-</span> this month
+                    <span id="stat-page-views-period">-</span> {{ __('kai-personalize::messages.dashboard.page_views_in_period') }}
                 </div>
             </div>
 
-            {{-- Sessions Stats --}}
             <div class="card p-4">
-                <div class="text-xs text-gray-600 uppercase mb-1">Active Sessions</div>
+                <div class="text-xs text-gray-600 uppercase mb-1">
+                    {{ __('kai-personalize::messages.dashboard.sessions_in_period') }}
+                    <span data-period-label></span>
+                </div>
+                <div class="text-3xl font-bold" id="stat-sessions-period">-</div>
+                <div class="text-xs text-gray-600 mt-2">
+                    <span id="stat-total-sessions">-</span> {{ __('kai-personalize::messages.dashboard.total') }}
+                </div>
+            </div>
+
+            {{-- A live gauge: deliberately outside the period filter. --}}
+            <div class="card p-4">
+                <div class="text-xs text-gray-600 uppercase mb-1">
+                    {{ __('kai-personalize::messages.dashboard.active_sessions') }}
+                </div>
                 <div class="text-3xl font-bold" id="stat-active-sessions">-</div>
                 <div class="text-xs text-gray-600 mt-2">
-                    <span class="text-gray-600" id="stat-sessions-today">-</span> today
-                </div>
-            </div>
-
-            <div class="card p-4">
-                <div class="text-xs text-gray-600 uppercase mb-1">Total Sessions</div>
-                <div class="text-3xl font-bold" id="stat-total-sessions">-</div>
-                <div class="text-xs text-gray-600 mt-2">
-                    All time
+                    {{ __('kai-personalize::messages.dashboard.now') }}
                 </div>
             </div>
         </div>
 
-        {{-- Rules & API Stats --}}
+        {{-- Configuration and rule activity --}}
         <div class="grid grid-cols-3 gap-4 mb-6">
             <div class="card p-4">
                 <div class="text-xs text-gray-600 uppercase mb-1">Active Rules</div>
                 <div class="text-2xl font-bold" id="stat-active-rules">-</div>
                 <div class="text-xs text-gray-600 mt-2">
-                    <span id="stat-total-rules">-</span> total
+                    <span id="stat-total-rules">-</span> {{ __('kai-personalize::messages.dashboard.total') }}
                 </div>
             </div>
 
@@ -65,15 +85,18 @@
                 <div class="text-xs text-gray-600 uppercase mb-1">API Connections</div>
                 <div class="text-2xl font-bold" id="stat-active-api">-</div>
                 <div class="text-xs text-gray-600 mt-2">
-                    <span id="stat-total-api">-</span> configured
+                    <span id="stat-total-api">-</span> {{ __('kai-personalize::messages.dashboard.configured') }}
                 </div>
             </div>
 
             <div class="card p-4">
-                <div class="text-xs text-gray-600 uppercase mb-1">Rule Matches Today</div>
-                <div class="text-2xl font-bold" id="stat-matches-today">-</div>
+                <div class="text-xs text-gray-600 uppercase mb-1">
+                    {{ __('kai-personalize::messages.dashboard.rule_matches') }}
+                    <span data-period-label></span>
+                </div>
+                <div class="text-2xl font-bold" id="stat-matches-period">-</div>
                 <div class="text-xs text-gray-600 mt-2">
-                    <span id="stat-total-matches">-</span> total
+                    <span id="stat-total-matches">-</span> {{ __('kai-personalize::messages.dashboard.total') }}
                 </div>
             </div>
         </div>
@@ -81,7 +104,7 @@
         {{-- Recent Visitors --}}
         <div class="card p-0 mb-6">
             <div class="p-4 border-b">
-                <h3 class="font-bold">Recent Visitors</h3>
+                <h3 class="font-bold">Recent Visitors <span class="text-xs text-gray-600 font-normal" data-period-label></span></h3>
             </div>
             <div class="p-4">
                 <div id="recent-visitors-table"></div>
@@ -91,7 +114,7 @@
         {{-- Top Pages --}}
         <div class="card p-0">
             <div class="p-4 border-b">
-                <h3 class="font-bold">Top Pages</h3>
+                <h3 class="font-bold">Top Pages <span class="text-xs text-gray-600 font-normal" data-period-label></span></h3>
             </div>
             <div class="p-4">
                 <div id="top-pages-table"></div>
@@ -101,7 +124,11 @@
         {{-- Top Engaged Visitors --}}
         <div class="card p-0 mt-6">
             <div class="p-4 border-b">
-                <h3 class="font-bold">{{ __('kai-personalize::messages.dashboard.top_engaged_visitors') }}</h3>
+                <h3 class="font-bold">
+                    {{ __('kai-personalize::messages.dashboard.top_engaged_visitors') }}
+                    <span class="text-xs text-gray-600 font-normal" data-period-label></span>
+                </h3>
+                <p class="text-xs text-gray-600 mt-1" id="engagement-note"></p>
             </div>
             <div class="p-4">
                 <div id="engaged-visitors-table"></div>
@@ -111,7 +138,7 @@
         {{-- Recent Sessions --}}
         <div class="card p-0 mt-6">
             <div class="p-4 border-b">
-                <h3 class="font-bold">Recent Sessions</h3>
+                <h3 class="font-bold">Recent Sessions <span class="text-xs text-gray-600 font-normal" data-period-label></span></h3>
             </div>
             <div class="p-4">
                 <div id="recent-sessions-table"></div>
@@ -130,26 +157,72 @@
 
 <script>
     const DATA_URL = '{{ cp_route('kai-personalize.data') }}';
+    const PERIOD_LABELS = {!! json_encode(collect(['today', 'week', 'month', 'all'])
+        ->mapWithKeys(fn ($p) => [$p => __('kai-personalize::messages.dashboard.period.'.$p)])) !!};
+    const ENGAGEMENT_NOTES = {!! json_encode([
+        'period' => __('kai-personalize::messages.dashboard.engagement_period_note'),
+        'all' => __('kai-personalize::messages.dashboard.engagement_all_note'),
+    ]) !!};
 
-    function loadDashboardData() {
-        fetch(DATA_URL)
+    let currentPeriod = 'today'
+    let inFlight = null
+
+    function markActivePeriod(period) {
+        document.querySelectorAll('#period-toggle [data-period]').forEach(b => {
+            const active = b.dataset.period === period
+            b.classList.toggle('btn-primary', active)
+            b.setAttribute('aria-pressed', String(active))
+        })
+    }
+
+    function setNumber(id, value) {
+        const el = document.getElementById(id)
+        if (el) el.textContent = value?.toLocaleString() ?? '0'
+    }
+
+    function loadDashboardData(period = currentPeriod) {
+        currentPeriod = period
+
+        markActivePeriod(period)
+
+        // Clicking back and forth quickly must not let a stale response win.
+        if (inFlight) inFlight.abort()
+        inFlight = new AbortController()
+
+        document.getElementById('dashboard-loading').style.display = ''
+        document.getElementById('dashboard-content').style.display = 'none'
+
+        fetch(`${DATA_URL}?period=${encodeURIComponent(period)}`, { signal: inFlight.signal })
             .then(response => response.json())
             .then(data => {
-                // Update stats
+                // Label from the response, not from currentPeriod: the server
+                // may have fallen back to its default.
+                // Opnieuw markeren: tussen de start van de fetch en dit punt
+                // kan de CP het DOM hebben herbouwd. En op data.period, want
+                // de server kan op zijn default zijn teruggevallen.
+                markActivePeriod(data.period)
+
+                const label = PERIOD_LABELS[data.period] ?? ''
+                document.querySelectorAll('[data-period-label]').forEach(el => {
+                    el.textContent = label ? `— ${label}` : ''
+                })
+                const note = document.getElementById('engagement-note')
+                if (note) note.textContent = data.period === 'all' ? ENGAGEMENT_NOTES.all : ENGAGEMENT_NOTES.period
+
                 if (data.stats) {
-                    document.getElementById('stat-total-visitors').textContent = data.stats.total_visitors?.toLocaleString() ?? '0';
-                    document.getElementById('stat-new-today').textContent = data.stats.new_today?.toLocaleString() ?? '0';
-                    document.getElementById('stat-new-week').textContent = data.stats.new_this_week?.toLocaleString() ?? '0';
-                    document.getElementById('stat-new-month').textContent = data.stats.new_this_month?.toLocaleString() ?? '0';
-                    document.getElementById('stat-active-sessions').textContent = data.stats.active_sessions?.toLocaleString() ?? '0';
-                    document.getElementById('stat-sessions-today').textContent = data.stats.sessions_today?.toLocaleString() ?? '0';
-                    document.getElementById('stat-total-sessions').textContent = data.stats.total_sessions?.toLocaleString() ?? '0';
-                    document.getElementById('stat-active-rules').textContent = data.stats.active_rules ?? '0';
-                    document.getElementById('stat-total-rules').textContent = data.stats.total_rules ?? '0';
-                    document.getElementById('stat-active-api').textContent = data.stats.active_api_connections ?? '0';
-                    document.getElementById('stat-total-api').textContent = data.stats.total_api_connections ?? '0';
-                    document.getElementById('stat-matches-today').textContent = data.stats.rule_matches_today?.toLocaleString() ?? '0';
-                    document.getElementById('stat-total-matches').textContent = data.stats.total_rule_matches?.toLocaleString() ?? '0';
+                    setNumber('stat-visitors-period', data.stats.visitors_in_period)
+                    setNumber('stat-new-period', data.stats.new_in_period)
+                    setNumber('stat-page-views-period', data.stats.page_views_in_period)
+                    setNumber('stat-sessions-period', data.stats.sessions_in_period)
+                    setNumber('stat-matches-period', data.stats.rule_matches_in_period)
+                    setNumber('stat-total-visitors', data.stats.total_visitors)
+                    setNumber('stat-total-sessions', data.stats.total_sessions)
+                    setNumber('stat-total-matches', data.stats.total_rule_matches)
+                    setNumber('stat-active-sessions', data.stats.active_sessions)
+                    setNumber('stat-active-rules', data.stats.active_rules)
+                    setNumber('stat-total-rules', data.stats.total_rules)
+                    setNumber('stat-active-api', data.stats.active_api_connections)
+                    setNumber('stat-total-api', data.stats.total_api_connections)
                 }
 
                 // Render tables
@@ -163,6 +236,7 @@
                 document.getElementById('dashboard-content').style.display = 'block';
             })
             .catch(error => {
+                if (error.name === 'AbortError') return
                 console.error('Error loading dashboard data:', error);
                 document.getElementById('dashboard-loading').innerHTML = '<p class="text-red-600">Error loading dashboard data: ' + error.message + '</p>';
             });
@@ -338,10 +412,26 @@
         `;
     }
 
+    function initDashboard() {
+        // Delegated from document rather than bound to #period-toggle: the CP
+        // is a Vue app and a re-render would throw away a listener bound to
+        // the element itself.
+        document.addEventListener('click', (e) => {
+            const btn = e.target.closest('#period-toggle [data-period]')
+            if (!btn) return
+            e.preventDefault()
+            loadDashboardData(btn.dataset.period)
+        })
+
+        // Explicit argument: the DOMContentLoaded listener would otherwise pass
+        // the Event object as the period.
+        loadDashboardData('today')
+    }
+
     // Load data when page is ready
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', loadDashboardData);
+        document.addEventListener('DOMContentLoaded', initDashboard);
     } else {
-        loadDashboardData();
+        initDashboard();
     }
 </script>

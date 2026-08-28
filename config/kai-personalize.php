@@ -45,7 +45,11 @@ return [
         'anonymize_after_days' => 30,
         'respect_dnt' => true,
         'gdpr_mode' => false,
-        'cookie_consent_required' => false,
+        // Require an explicit yes before tracking. Off by default: a site
+        // without a consent tool keeps working as it did. An explicit refusal
+        // by a consent tool that IS present is always honoured, whatever this
+        // is set to.
+        'cookie_consent_required' => env('KAI_COOKIE_CONSENT_REQUIRED', false),
     ],
 
     // Tracking security

@@ -20,6 +20,19 @@ class BlacklistService
         $this->ip = $ip;
     }
 
+    /**
+     * Whether this request should be tracked at all.
+     *
+     * The only caller is TrackVisitor, which skips tracking when this is false.
+     * It does not abort the response: the addon never blocks a request at HTTP
+     * level. A bot that fails this check is not denied the page, only a row in
+     * kai_personalize_visitors.
+     */
+    public function shouldTrack(Request $request): bool
+    {
+        return ! $this->shouldBlock($request);
+    }
+
     public function shouldBlock(Request $request): bool
     {
         if (! config('kai-personalize.blacklist.enabled', true)) {
@@ -32,41 +45,27 @@ class BlacklistService
 
         $agent = new AgentService($this->userAgent);
 
-        // Check whitelist first (SEO bots moeten altijd door)
-        if ($this->isWhitelistedBot($agent)) {
-            return false;
-        }
-
-        // Check blacklist
+        // Listed patterns first: they are explicit and carry a hit counter.
         if ($this->isBlacklisted($agent)) {
             $this->logHit($request);
 
             return true;
         }
 
-        // Catch-all for bots the parser recognises but nobody listed. Not logged:
-        // one row per bot request would just move the growth to another table.
-        return config('kai-personalize.blacklist.skip_known_bots', true) && $agent->isBot();
-    }
+        if (! $agent->isBot()) {
+            return false;
+        }
 
-    protected function isWhitelistedBot(?AgentService $agent = null): bool
-    {
-        $whitelistedBots = [
-            'googlebot',
-            'bingbot',
-            'slurp',
-            'duckduckbot',
-            'baiduspider',
-            'yandexbot',
-            'facebookexternalhit',
-            'twitterbot',
-            'linkedinbot',
-        ];
-
-        $agent ??= new AgentService($this->userAgent);
-        $botName = strtolower($agent->getBotName() ?? '');
-
-        return in_array($botName, $whitelistedBots);
+        // Every remaining bot the parser recognises. There used to be an SEO
+        // whitelist above this returning false, which is where 2.921
+        // facebookexternalhit visitors came from: a crawler that runs no
+        // JavaScript never leaves the temp_ state, so every request left a
+        // fresh dead row behind. The whitelist guarded against cloaking, which
+        // this addon does not do — it only ever skipped tracking.
+        //
+        // Not logged and not counted: one row per bot request would move the
+        // growth to kai_personalize_blacklist_logs instead of removing it.
+        return config('kai-personalize.blacklist.skip_known_bots', true);
     }
 
     protected function isBlacklisted(?AgentService $agent = null): bool
