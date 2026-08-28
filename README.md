@@ -1226,6 +1226,25 @@ All Control Panel text, error messages, and documentation are available in both 
 
 Access the Control Panel interface at `/cp/kai-personalize`:
 
+### Tools tab
+
+**Settings → Tools** runs three maintenance commands from the browser, for
+environments without shell access:
+
+| Tool | Runs |
+|---|---|
+| Remove provisional visitors | `kai:cleanup-fingerprints --apply` |
+| Clear API cache | `kai:refresh-cache --all` |
+| Delete visitor data older than 30 days | `kai:cleanup --days=30 --force` |
+
+Requires the **Manage Settings** permission. The two destructive tools ask for
+confirmation first, and the command output is shown as-is.
+
+> The browser sends a short slug, never a command string, and the arguments are
+> part of the server-side definition. There is no way to reach a command that is
+> not one of these three, or to hand one an argument it was not given here —
+> `--all` on the cleanup would wipe everything rather than 30 days.
+
 ### ✅ Fully Implemented:
 - **Dashboard**: Overview of visitors, sessions, top pages, and top engaged visitors, scoped by a period toggle (today / last 7 days / last 30 days / all time, defaulting to today)
 - **Analytics**: Page-level analytics with views, unique visitors, scroll depth, and reading time

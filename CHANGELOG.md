@@ -2,6 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.3.1 (2026-08-28)
+
+- [new] **A Tools tab under Settings runs three maintenance commands from the browser** - for environments without shell access: `kai:cleanup-fingerprints --apply`, `kai:refresh-cache --all` and `kai:cleanup --days=30`. Requires the *Manage Settings* permission, asks for confirmation on the two that delete data, and shows the command output as-is. The browser sends a short slug and never a command string, and the arguments are part of the server-side definition — so there is no path to a command outside these three, and no way to hand one an argument it was not given here (`--all` on the cleanup would wipe everything instead of 30 days). `kai:cleanup` is invoked with `--force`, since it otherwise waits for a console answer that cannot come
 ## 1.3.0 (2026-08-28)
 
 - [breaking] **Visitors are recognised by a stored identifier instead of their device** - the computed fingerprint put everyone with the same screen, locale and timezone on one value: Safari on iOS withholds canvas and the WebGL debug extension, leaving a handful of coarse properties. On production **50 fingerprints covered 55% of all sessions, one of them spanning 58 different user agents** - and that record ranked in the engagement top 10. The tracker now stores a random `v2_` identifier and sends it alongside the fingerprint; the server prefers it. Missing components also keep their slot in the fingerprint string, which stops a browser without canvas from colliding with a different one that has it. **Unique visitor counts go up and the engagement top 10 changes**

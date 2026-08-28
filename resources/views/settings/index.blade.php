@@ -105,6 +105,23 @@
         color: var(--kai-command-code);
     }
 
+    .kai-tool-output {
+        font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+        font-size: 0.8125rem;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        word-break: break-word;
+        padding: 0.75rem;
+        border-radius: 0.375rem;
+        background: var(--kai-command-bg);
+        border-left: 3px solid #9ca3af;
+        max-height: 22rem;
+        overflow-y: auto;
+    }
+
+    .kai-tool-output[data-state="ok"] { border-left-color: #16a34a; }
+    .kai-tool-output[data-state="error"] { border-left-color: #dc2626; }
+
     .kai-command-desc {
         font-size: 0.75rem;
         color: var(--kai-command-desc);
@@ -144,6 +161,9 @@
                 </div>
                 <div class="kai-tab" data-tab="commands" onclick="kaiSwitchTab('commands')">
                     Artisan Commands
+                </div>
+                <div class="kai-tab" data-tab="tools" onclick="kaiSwitchTab('tools')">
+                    {{ __('kai-personalize::messages.settings.tools.title') }}
                 </div>
                 <div class="kai-tab" data-tab="antlers" onclick="kaiSwitchTab('antlers')">
                     Antlers Samples
@@ -358,6 +378,42 @@
                 </div>
             </div>
 
+            <!-- Tab Content: Tools -->
+            <div class="kai-tab-content p-6" data-tab-content="tools">
+                <h2 class="text-lg font-bold mb-2">{{ __('kai-personalize::messages.settings.tools.title') }}</h2>
+                <p class="text-gray-600 mb-6">{{ __('kai-personalize::messages.settings.tools.intro') }}</p>
+
+                @foreach ([
+                    ['key' => 'cleanup-fingerprints', 'label' => 'cleanup_fingerprints', 'destructive' => true],
+                    ['key' => 'refresh-cache', 'label' => 'refresh_cache', 'destructive' => false],
+                    ['key' => 'cleanup-visitors', 'label' => 'cleanup_visitors', 'destructive' => true],
+                ] as $tool)
+                    <div class="kai-command-item" data-tool-row="{{ $tool['key'] }}">
+                        <div class="flex items-start justify-between gap-4">
+                            <div class="flex-1">
+                                <div class="font-bold mb-1">
+                                    {{ __('kai-personalize::messages.settings.tools.'.$tool['label']) }}
+                                    @if ($tool['destructive'])
+                                        <span class="text-xs text-red-600 font-normal ml-1">
+                                            — {{ __('kai-personalize::messages.settings.tools.destructive') }}
+                                        </span>
+                                    @endif
+                                </div>
+                                <div class="kai-command-desc mb-2">
+                                    {{ __('kai-personalize::messages.settings.tools.'.$tool['label'].'_desc') }}
+                                </div>
+                                <div class="kai-command-code">{{ $toolCommands[$tool['key']] }}</div>
+                            </div>
+                            <button type="button" class="btn"
+                                    data-run-tool="{{ $tool['key'] }}"
+                                    @if ($tool['destructive']) data-confirm="1" @endif>
+                                {{ __('kai-personalize::messages.settings.tools.run') }}
+                            </button>
+                        </div>
+                        <pre class="kai-tool-output mt-3" data-tool-output="{{ $tool['key'] }}" hidden></pre>
+                    </div>
+                @endforeach
+            </div>
             <!-- Tab Content: Antlers Samples -->
             <div class="kai-tab-content p-6" data-tab-content="antlers" v-pre>
                 <h2 class="text-lg font-bold mb-2">Antlers Template Examples</h2>
@@ -536,6 +592,61 @@
 
 @push('head')
 <script>
+    const KAI_TOOLS_URL = '{{ cp_route('kai-personalize.settings.tools') }}';
+    const KAI_TOOL_TEXT = {
+        running: @json(__('kai-personalize::messages.settings.tools.running')),
+        run: @json(__('kai-personalize::messages.settings.tools.run')),
+        confirm: @json(__('kai-personalize::messages.settings.tools.confirm')),
+        failed: @json(__('kai-personalize::messages.settings.tools.failed')),
+    };
+
+    // Delegated from document: the CP rebuilds parts of the DOM, and a listener
+    // bound to the button itself does not survive that.
+    document.addEventListener('click', function (e) {
+        const button = e.target.closest('[data-run-tool]');
+        if (!button || button.disabled) return;
+
+        const key = button.dataset.runTool;
+
+        if (button.dataset.confirm && !window.confirm(KAI_TOOL_TEXT.confirm)) return;
+
+        const output = document.querySelector('[data-tool-output="' + key + '"]');
+        button.disabled = true;
+        button.textContent = KAI_TOOL_TEXT.running;
+        output.hidden = false;
+        output.removeAttribute('data-state');
+        output.textContent = KAI_TOOL_TEXT.running;
+
+        fetch(KAI_TOOLS_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                // Rendered here rather than read from a meta tag: the Statamic 6
+                // CP does not emit one, it keeps the token in Statamic.$config.
+                // Taking it from Blade avoids depending on that internal API.
+                'X-CSRF-TOKEN': '{{ csrf_token() }}',
+            },
+            body: JSON.stringify({ tool: key }),
+        })
+            .then(r => r.json().then(data => ({ ok: r.ok, data })))
+            .then(({ ok, data }) => {
+                const failed = !ok || data.success === false;
+                output.dataset.state = failed ? 'error' : 'ok';
+                output.textContent = (failed ? KAI_TOOL_TEXT.failed + '\n\n' : '')
+                    + (data.output ?? data.message ?? '')
+                    + (data.duration != null ? '\n\n(' + data.duration + ' ms)' : '');
+            })
+            .catch(err => {
+                output.dataset.state = 'error';
+                output.textContent = KAI_TOOL_TEXT.failed + '\n\n' + err.message;
+            })
+            .finally(() => {
+                button.disabled = false;
+                button.textContent = KAI_TOOL_TEXT.run;
+            });
+    });
+
     function kaiSwitchTab(tab) {
         document.querySelectorAll('.kai-tab').forEach(el => el.classList.remove('active'));
         document.querySelectorAll('.kai-tab-content').forEach(el => el.classList.remove('active'));

@@ -18,6 +18,7 @@ Route::prefix('kai-personalize')->name('kai-personalize.')->group(function () {
     // Settings
     Route::get('/settings', [SettingsController::class, 'index'])->name('settings');
     Route::post('/settings', [SettingsController::class, 'update'])->name('settings.update');
+    Route::post('/settings/tools', [SettingsController::class, 'runTool'])->name('settings.tools');
 
     // Rules Management
     Route::prefix('rules')->name('rules.')->group(function () {
