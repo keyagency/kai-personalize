@@ -4,6 +4,7 @@ namespace KeyAgency\KaiPersonalize\Http\Controllers\Api;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Validator;
@@ -134,23 +135,7 @@ class TrackingController
                 // This happens when the same user is tracked from different contexts
                 $mergedFrom = $visitor;
 
-                $session->update([
-                    'visitor_id' => $existingVisitor->id,
-                ]);
-
-                // Everything attached to the temporary visitor moves across. Without
-                // page views and attributes, half the data stayed behind on a record
-                // nobody looks up again, and a single visit counted as two visitors
-                // in reporting.
-                Event::where('session_id', $session->id)
-                    ->where('visitor_id', $mergedFrom->id)
-                    ->update(['visitor_id' => $existingVisitor->id]);
-
-                PageView::where('visitor_id', $mergedFrom->id)
-                    ->update(['visitor_id' => $existingVisitor->id]);
-
-                VisitorAttribute::where('visitor_id', $mergedFrom->id)
-                    ->update(['visitor_id' => $existingVisitor->id]);
+                $this->mergeVisitor($mergedFrom, $existingVisitor, $session);
 
                 // Use the existing visitor for response
                 $visitor = $existingVisitor;
@@ -160,20 +145,6 @@ class TrackingController
                     'existing_visitor_id' => $existingVisitor->id,
                     'fingerprint_hash' => $newFingerprint,
                 ]);
-
-                // Once emptied, the temporary visitor holds nothing. Leaving it in
-                // place produces a blank record on every repeat visit, and the Control
-                // Panel cannot tell one from a real visitor.
-                //
-                // Only a temp_ record is removed: merging two real fingerprints must
-                // never delete either of them.
-                // Also covers the bare sha256 that KaiTrack used to generate:
-                // after a merge that row is just as empty as a temp_ one, but
-                // it stayed behind because the guard only knew temp_. Twenty
-                // of them sit in production with all three counters at zero.
-                if (app(FingerprintService::class)->isProvisional((string) $mergedFrom->fingerprint_hash)) {
-                    $mergedFrom->delete();
-                }
             } else {
                 // Fingerprint is unique - safe to update
                 try {
@@ -207,6 +178,48 @@ class TrackingController
             'stored' => $storedCount,
             'visitor_id' => $visitor->id,
         ]);
+    }
+
+    /**
+     * Move everything attached to a temporary visitor to the existing one.
+     *
+     * Parallel requests of one visitor touch the same rows, so MySQL can pick
+     * this as the victim of a deadlock. The transaction runs it again, and a
+     * merge is never left half done.
+     *
+     * Only query builder calls in here: a model believes it was saved after a
+     * rollback, so the second attempt would skip its update.
+     */
+    protected function mergeVisitor(Visitor $from, Visitor $to, VisitorSession $session): void
+    {
+        DB::transaction(function () use ($from, $to, $session) {
+            VisitorSession::whereKey($session->id)
+                ->update(['visitor_id' => $to->id]);
+
+            // Without page views and attributes, half the data stayed behind on a
+            // record nobody looks up again, and a single visit counted as two
+            // visitors in reporting.
+            Event::where('session_id', $session->id)
+                ->where('visitor_id', $from->id)
+                ->update(['visitor_id' => $to->id]);
+
+            PageView::where('visitor_id', $from->id)
+                ->update(['visitor_id' => $to->id]);
+
+            VisitorAttribute::where('visitor_id', $from->id)
+                ->update(['visitor_id' => $to->id]);
+
+            // Once emptied, the temporary visitor holds nothing. Leaving it in
+            // place produces a blank record on every repeat visit, and the Control
+            // Panel cannot tell one from a real visitor.
+            //
+            // Only a provisional record (temp_, or the bare sha256 that KaiTrack
+            // used to generate) is removed: merging two real fingerprints must
+            // never delete either of them.
+            if (app(FingerprintService::class)->isProvisional((string) $from->fingerprint_hash)) {
+                Visitor::whereKey($from->id)->delete();
+            }
+        }, 3);
     }
 
     /**

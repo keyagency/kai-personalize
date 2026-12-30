@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.3.2 (2026-12-30)
+
+- [fix] **A deadlock while merging visitors failed the tracking request and left the merge half done** - `TrackingController::track()` moved the session, events, page views and attributes to the existing visitor in separate queries, without a transaction. Parallel requests of one visitor touch the same rows, so MySQL regularly picked one of them as the victim: `SQLSTATE[40001]: Deadlock found when trying to get lock`. The request ended in a 500, with the session already moved and the rest left behind on the temporary visitor. **37 deadlocks in one production log over four months.** The merge now lives in `mergeVisitor()` and runs in a single transaction that is attempted up to three times, so it either completes or leaves everything as it was. The session update and the delete go through the query builder instead of the model: after a rollback a model still believes it was saved, and the second attempt would skip it
+
 ## 1.3.1 (2026-08-28)
 
 - [new] **A Tools tab under Settings runs three maintenance commands from the browser** - for environments without shell access: `kai:cleanup-fingerprints --apply`, `kai:refresh-cache --all` and `kai:cleanup --days=30`. Requires the *Manage Settings* permission, asks for confirmation on the two that delete data, and shows the command output as-is. The browser sends a short slug and never a command string, and the arguments are part of the server-side definition — so there is no path to a command outside these three, and no way to hand one an argument it was not given here (`--all` on the cleanup would wipe everything instead of 30 days). `kai:cleanup` is invoked with `--force`, since it otherwise waits for a console answer that cannot come
